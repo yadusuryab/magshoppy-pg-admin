@@ -36,6 +36,7 @@ import { Button } from "@/components/ui/button";
 /* ---------- types & constants ---------- */
 
 interface OrderItem {
+  productId?: string | null; // WA: needed for the sale-site product link
   productName: string;
   size: string;
   price: number;
@@ -46,6 +47,7 @@ interface OrderItem {
 
 type Fulfillment =
   "pending" | "processing" | "shipped" | "delivered" | "cancelled";
+type PaymentStatus = "paid" | "pending" | "failed" | "refunded";
 
 interface Order {
   _id: string;
@@ -69,7 +71,7 @@ interface Order {
   expectedDeliveryLabel: string;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
-  paymentStatus: "paid" | "pending" | "failed" | "refunded";
+  paymentStatus: PaymentStatus;
   fulfillmentStatus: Fulfillment;
   courierName?: string;
   trackingNumber?: string;
@@ -78,12 +80,13 @@ interface Order {
   createdAt: string;
 }
 
-type Tab = "orders" | "abandoned";
+// WA: new "whatsapp" tab
+type Tab = "orders" | "whatsapp" | "abandoned";
 type MethodFilter = "all" | Order["shippingMethod"];
 
 const QUERY = `*[_type == "order"] | order(createdAt desc) {
   ...,
-  items[]{ productName, size, price, isFreeItem, imageUrl, productSlug }
+  items[]{ productId, productName, size, price, isFreeItem, imageUrl, productSlug }
 }`;
 
 const STATUS: Record<Fulfillment, { style: string; Icon: any }> = {
@@ -94,10 +97,32 @@ const STATUS: Record<Fulfillment, { style: string; Icon: any }> = {
   cancelled: { style: "bg-red-100 text-red-800", Icon: XCircle },
 };
 const STATUSES = Object.keys(STATUS) as Fulfillment[];
+const PAYMENT_STATUSES: PaymentStatus[] = [
+  "pending",
+  "paid",
+  "failed",
+  "refunded",
+];
 const COD_ADVANCE = 300;
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+
+// WA: WhatsApp orders are identified by the "WA-" order ID prefix
+const isWhatsApp = (o: Order) => !!o.orderId?.startsWith("WA-");
+
+// WA: abandoned = unpaid GATEWAY orders only. WhatsApp orders are always
+// "pending" payment by design, so they must never land in this tab.
 const isAbandoned = (o: Order) =>
-  o.paymentStatus === "pending" || o.paymentStatus === "failed";
+  !isWhatsApp(o) &&
+  (o.paymentStatus === "pending" || o.paymentStatus === "failed");
+
+// WA: show the follow-up WhatsApp button for abandoned carts and for
+// WhatsApp orders that are still unpaid / unconfirmed
+const needsFollowUp = (o: Order) =>
+  isAbandoned(o) ||
+  (isWhatsApp(o) &&
+    o.paymentStatus === "pending" &&
+    o.fulfillmentStatus === "pending");
+
 const fmtDate = (d: string) =>
   new Date(d).toLocaleDateString("en-IN", {
     day: "numeric",
@@ -122,16 +147,32 @@ const looksLikePhone = (s: string) =>
 
 const waLink = (o: Order) => {
   const name = o.customerName?.split(" ")[0] || "there";
+  const wa = isWhatsApp(o);
   const lines = (o.items || [])
     .map((it, i) => {
       const price = it.isFreeItem ? "FREE" : `₹${it.price}`;
-      const url = it.productSlug
-        ? `\n   🔗 https://magshoppy.in/product/${it.productSlug}`
-        : "";
+      const href = wa
+        ? it.productId
+          ? `https://sale.magshoppy.in/p/${it.productId}`
+          : ""
+        : it.productSlug
+          ? `https://magshoppy.in/product/${it.productSlug}`
+          : "";
+      const url = href ? `\n   🔗 ${href}` : "";
       return `${i + 1}. ${it.productName} (Size ${it.size}) - ${price}${url}`;
     })
     .join("\n");
-  const msg = `Hi ${name}! 👋
+
+  const msg = wa
+    ? `Hi ${name}! 👋
+We got your order ${o.orderId}:
+${lines}
+
+Total: ₹${o.totalAmount} 👟
+Please reply here to confirm your order, we'll process it right away.
+
+🎁 More offers: https://magshoppy.in/offer`
+    : `Hi ${name}! 👋
 Saw you were ordering:
 ${lines}
 
@@ -232,6 +273,15 @@ const Chip = ({
   </span>
 );
 
+// WA: small badge shown on WhatsApp orders in every list/modal
+const SourceChip = ({ order }: { order: Order }) =>
+  isWhatsApp(order) ? (
+    <Chip className="bg-emerald-100 text-emerald-800">
+      <MessageCircle className="h-3 w-3" />
+      WhatsApp
+    </Chip>
+  ) : null;
+
 const StatusBadge = ({ status }: { status: Fulfillment }) => {
   const { style, Icon } = STATUS[status];
   return (
@@ -249,7 +299,9 @@ const PayBadge = ({ status }: { status: Order["paymentStatus"] }) => (
         ? "bg-green-100 text-green-800"
         : status === "failed"
           ? "bg-red-100 text-red-800"
-          : "bg-amber-100 text-amber-800"
+          : status === "refunded"
+            ? "bg-purple-100 text-purple-800"
+            : "bg-amber-100 text-amber-800"
     }
   >
     {status}
@@ -366,6 +418,7 @@ function OrderList({
                     {fmtDate(o.createdAt)}
                   </div>
                   <div className="flex gap-1 flex-wrap mt-1">
+                    <SourceChip order={o} />
                     <Chip
                       className={
                         o.shippingMethod === "cod"
@@ -375,6 +428,8 @@ function OrderList({
                     >
                       {o.shippingMethod === "cod" ? "COD" : "Prepaid"}
                     </Chip>
+                    {/* WA: payment is confirmed manually, so show it here */}
+                    {isWhatsApp(o) && <PayBadge status={o.paymentStatus} />}
                     <Addons order={o} />
                   </div>
                 </div>
@@ -385,7 +440,7 @@ function OrderList({
                 )}
               </div>
             </button>
-            {isAbandoned(o) && (
+            {needsFollowUp(o) && (
               <div className="pr-3 pt-3">
                 <WaButton order={o} />
               </div>
@@ -455,7 +510,10 @@ function OrderList({
                   <Thumb url={first(o)?.imageUrl} alt={first(o)?.productName} />
                 </td>
                 <td className="px-4 py-3 font-medium text-gray-900 whitespace-nowrap">
-                  {o.orderId}
+                  <div className="flex flex-col items-start gap-1">
+                    {o.orderId}
+                    <SourceChip order={o} />
+                  </div>
                 </td>
                 <td className="px-4 py-3 max-w-[180px] truncate">
                   {o.customerName}
@@ -490,7 +548,7 @@ function OrderList({
                 </td>
                 <td className="px-4 py-3 text-right">
                   <div className="flex items-center justify-end gap-2">
-                    {isAbandoned(o) && <WaButton order={o} />}
+                    {needsFollowUp(o) && <WaButton order={o} />}
                     <button
                       onClick={(e) => del(e, o._id)}
                       className="text-red-500 hover:text-red-700"
@@ -528,8 +586,10 @@ function OrderModal({
   onClose: () => void;
   onChange: () => void;
 }) {
+  const wa = isWhatsApp(order);
   const [form, setForm] = useState({
     fulfillmentStatus: order.fulfillmentStatus,
+    paymentStatus: order.paymentStatus, // WA: editable for WhatsApp orders
     courierName: order.courierName || "",
     trackingNumber: order.trackingNumber || "",
     trackingUrl: order.trackingUrl || "",
@@ -567,6 +627,14 @@ function OrderModal({
       const set: Record<string, unknown> = {
         fulfillmentStatus: form.fulfillmentStatus,
       };
+      // WA: gateway orders are updated by Razorpay verify/webhook, so only
+      // WhatsApp orders get a manual payment status.
+      if (wa) {
+        set.paymentStatus = form.paymentStatus;
+        if (form.paymentStatus === "paid" && order.paymentStatus !== "paid") {
+          set.paidAt = new Date().toISOString();
+        }
+      }
       const unset: string[] = [];
       for (const k of [
         "courierName",
@@ -587,6 +655,15 @@ function OrderModal({
     const sizes = order.items
       .map((it, i) => `SIZE PAIR ${i + 1}= ${it.size}`)
       .join("\n");
+    // WA: WhatsApp COD orders have no advance, so collect the full total
+    const payment =
+      order.shippingMethod === "cod"
+        ? wa
+          ? `COD - collect ₹${order.totalAmount}`
+          : `COD - collect ₹${Math.max(0, order.totalAmount - COD_ADVANCE)} (₹${COD_ADVANCE} advance paid)`
+        : wa && order.paymentStatus !== "paid"
+          ? "PREPAID - payment not confirmed yet"
+          : "PREPAID";
     const text = `NAME : ${order.customerName}
 ADDRESS : ${order.address}${order.landmark ? ", " + order.landmark : ""}
 CITY : ${order.district}
@@ -597,7 +674,7 @@ CONTACT NO 1 : ${order.contact1}
 SECOND NO 2 : ${order.contact2 || ""}
 ${sizes}
 SHOE CLEANER : ${order.shoeCleanerAddon ? "YES" : "NO"}
-\nPAYMENT : ${order.shippingMethod === "cod" ? `COD - collect ₹${Math.max(0, order.totalAmount - COD_ADVANCE)} (₹${COD_ADVANCE} advance paid)` : "PREPAID"}
+\nPAYMENT : ${payment}
 `;
     try {
       await navigator.clipboard.writeText(text);
@@ -627,8 +704,9 @@ SHOE CLEANER : ${order.shoeCleanerAddon ? "YES" : "NO"}
       <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-xl w-full max-w-lg max-h-[95vh] sm:max-h-[90vh] overflow-y-auto p-4 sm:p-6">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h3 className="text-lg font-bold tracking-tight">
+            <h3 className="text-lg font-bold tracking-tight flex items-center gap-2 flex-wrap">
               Order {order.orderId}
+              <SourceChip order={order} />
             </h3>
             <p className="text-xs text-muted-foreground">
               {fmtDateTime(order.createdAt)}
@@ -770,7 +848,7 @@ SHOE CLEANER : ${order.shoeCleanerAddon ? "YES" : "NO"}
               </span>
             )}
           </div>
-          {isAbandoned(order) && (
+          {needsFollowUp(order) && (
             <div className="pt-2">
               <WaButton order={order} />
             </div>
@@ -778,15 +856,33 @@ SHOE CLEANER : ${order.shoeCleanerAddon ? "YES" : "NO"}
         </div>
 
         <div className="space-y-4">
-          <div>
-            <label className={LABEL}>Fulfillment Status</label>
-            <select {...field("fulfillmentStatus")} className={INPUT}>
-              {STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {cap(s)}
-                </option>
-              ))}
-            </select>
+          <div
+            className={wa ? "grid grid-cols-1 sm:grid-cols-2 gap-4" : undefined}
+          >
+            <div>
+              <label className={LABEL}>Fulfillment Status</label>
+              <select {...field("fulfillmentStatus")} className={INPUT}>
+                {STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {cap(s)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* WA: manual payment status, WhatsApp orders only */}
+            {wa && (
+              <div>
+                <label className={LABEL}>Payment Status</label>
+                <select {...field("paymentStatus")} className={INPUT}>
+                  {PAYMENT_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {cap(s)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -947,10 +1043,13 @@ export default function OrdersPage() {
         setBanner(raw);
         if (soundRef.current) audio.current?.play().catch(() => {});
         if (Notification.permission === "granted") {
-          new Notification("New order received", {
-            body: `${raw.customerName} • ₹${raw.totalAmount}`,
-            tag: raw._id,
-          });
+          new Notification(
+            isWhatsApp(raw) ? "New WhatsApp order" : "New order received",
+            {
+              body: `${raw.customerName} • ₹${raw.totalAmount}`,
+              tag: raw._id,
+            },
+          );
         }
       });
     return () => sub.unsubscribe();
@@ -962,14 +1061,25 @@ export default function OrdersPage() {
     return () => clearTimeout(t);
   }, [banner]);
 
+  // WA: counts per tab. WhatsApp orders are excluded from the other two.
   const abandonedCount = useMemo(
     () => orders.filter(isAbandoned).length,
     [orders],
   );
-  const paidCount = useMemo(
-    () => orders.filter((o) => !isAbandoned(o)).length,
+  const whatsappCount = useMemo(
+    () => orders.filter(isWhatsApp).length,
     [orders],
   );
+  const paidCount = useMemo(
+    () => orders.filter((o) => !isWhatsApp(o) && !isAbandoned(o)).length,
+    [orders],
+  );
+  const tabCount =
+    tab === "abandoned"
+      ? abandonedCount
+      : tab === "whatsapp"
+        ? whatsappCount
+        : paidCount;
 
   const { rows, totalPages, count, allIds } = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -980,8 +1090,12 @@ export default function OrdersPage() {
     const filtered = orders.filter((o) => {
       if (tab === "abandoned") {
         if (!isAbandoned(o)) return false;
+      } else if (tab === "whatsapp") {
+        if (!isWhatsApp(o)) return false;
+        if (statusFilter !== "all" && o.fulfillmentStatus !== statusFilter)
+          return false;
       } else {
-        if (isAbandoned(o)) return false;
+        if (isWhatsApp(o) || isAbandoned(o)) return false;
         if (statusFilter !== "all" && o.fulfillmentStatus !== statusFilter)
           return false;
       }
@@ -1108,7 +1222,14 @@ export default function OrdersPage() {
     !!search ||
     datePreset !== "all" ||
     methodFilter !== "all" ||
-    (tab === "orders" && statusFilter !== "all");
+    (tab !== "abandoned" && statusFilter !== "all");
+
+  const emptyLabel =
+    tab === "abandoned"
+      ? "No abandoned carts"
+      : tab === "whatsapp"
+        ? "No WhatsApp orders"
+        : "No orders found";
 
   return (
     <div className="space-y-4 md:space-y-6 md:p-4 bg-primary">
@@ -1119,7 +1240,11 @@ export default function OrdersPage() {
               <Bell className="h-4 w-4 text-green-700" />
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-bold">New order received</p>
+              <p className="text-sm font-bold">
+                {isWhatsApp(banner)
+                  ? "New WhatsApp order"
+                  : "New order received"}
+              </p>
               <p className="text-xs text-muted-foreground truncate">
                 {banner.customerName} • ₹{banner.totalAmount}
               </p>
@@ -1152,10 +1277,11 @@ export default function OrdersPage() {
 
       <div>
         <div className="bg-white rounded-t-3xl p-4 flex flex-col gap-3">
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap">
             {(
               [
                 ["orders", "Orders", paidCount],
+                ["whatsapp", "WhatsApp orders", whatsappCount],
                 ["abandoned", "Abandoned carts", abandonedCount],
               ] as const
             ).map(([key, label, n]) => (
@@ -1209,8 +1335,12 @@ export default function OrdersPage() {
 
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="text-xs md:text-sm text-muted-foreground font-semibold">
-              {count} of {tab === "abandoned" ? abandonedCount : paidCount}{" "}
-              {tab === "abandoned" ? "abandoned carts" : "orders"}
+              {count} of {tabCount}{" "}
+              {tab === "abandoned"
+                ? "abandoned carts"
+                : tab === "whatsapp"
+                  ? "WhatsApp orders"
+                  : "orders"}
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <select
@@ -1265,7 +1395,7 @@ export default function OrdersPage() {
                   </label>
                 </div>
               )}
-              {tab === "orders" && (
+              {tab !== "abandoned" && (
                 <select
                   value={statusFilter}
                   onChange={(e) =>
@@ -1295,7 +1425,7 @@ export default function OrdersPage() {
             </div>
           </div>
 
-          {tab === "orders" && selectedIds.size > 0 && (
+          {tab !== "abandoned" && selectedIds.size > 0 && (
             <div className="flex items-center justify-between flex-wrap gap-2 p-3 rounded-2xl bg-blue-50 border border-blue-200">
               <div className="text-sm font-semibold text-blue-900 flex items-center gap-3 flex-wrap">
                 <span>{selectedIds.size} selected</span>
@@ -1353,7 +1483,7 @@ export default function OrdersPage() {
           <OrderList
             orders={rows}
             onOpen={(id, confirm) => setOpen({ id, confirm })}
-            selectable={tab === "orders"}
+            selectable={tab !== "abandoned"}
             selected={selectedIds}
             onToggle={toggleOne}
             onTogglePage={togglePage}
@@ -1362,7 +1492,7 @@ export default function OrdersPage() {
           {rows.length === 0 && (
             <div className="text-center py-12">
               <div className="text-muted-foreground mb-2 font-semibold">
-                {tab === "abandoned" ? "No abandoned carts" : "No orders found"}
+                {emptyLabel}
               </div>
               {hasActiveFilters && (
                 <Button
