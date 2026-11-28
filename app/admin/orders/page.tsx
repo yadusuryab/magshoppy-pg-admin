@@ -65,6 +65,7 @@ interface Order {
   shippingMethod: "online" | "cod";
   shoeCleanerAddon: boolean;
   freeSocksOffer: boolean;
+  customAddons?: { title: string; price: number }[];
   subtotal: number;
   shippingCharge: number;
   totalAmount: number;
@@ -316,6 +317,11 @@ const Addons = ({ order }: { order: Order }) => (
     {order.freeSocksOffer && (
       <Chip className="bg-pink-100 text-pink-800">Free Socks</Chip>
     )}
+    {order.customAddons?.map((a, i) => (
+      <Chip key={i} className="bg-indigo-100 text-indigo-800">
+        {a.title}
+      </Chip>
+    ))}
   </>
 );
 
@@ -673,7 +679,7 @@ PINCODE : ${order.pincode}
 CONTACT NO 1 : ${order.contact1}
 SECOND NO 2 : ${order.contact2 || ""}
 ${sizes}
-SHOE CLEANER : ${order.shoeCleanerAddon ? "YES" : "NO"}
+SHOE CLEANER : ${order.shoeCleanerAddon ? "YES" : "NO"}${order.customAddons?.length ? "\nADD-ONS : " + order.customAddons.map((a) => `${a.title} (₹${a.price})`).join(", ") : ""}
 \nPAYMENT : ${payment}
 `;
     try {
@@ -798,6 +804,12 @@ SHOE CLEANER : ${order.shoeCleanerAddon ? "YES" : "NO"}
                   ₹{it.isFreeItem ? 0 : it.price}
                 </span>
               </div>
+            </div>
+          ))}
+          {order.customAddons?.map((a, i) => (
+            <div key={i} className="flex justify-between text-sm pl-1">
+              <span className="text-muted-foreground">Add-on: {a.title}</span>
+              <span className="whitespace-nowrap">₹{a.price}</span>
             </div>
           ))}
           <div className="flex justify-between text-sm font-semibold pt-1 border-t">
