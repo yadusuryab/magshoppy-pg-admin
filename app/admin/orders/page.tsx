@@ -314,9 +314,9 @@ const Addons = ({ order }: { order: Order }) => (
     {order.shoeCleanerAddon && (
       <Chip className="bg-purple-100 text-purple-800">Cleaner</Chip>
     )}
-    {order.freeSocksOffer && (
+    {/* {order.freeSocksOffer && (
       <Chip className="bg-pink-100 text-pink-800">Free Socks</Chip>
-    )}
+    )} */}
     {order.customAddons?.map((a, i) => (
       <Chip key={i} className="bg-indigo-100 text-indigo-800">
         {a.title}
