@@ -186,6 +186,10 @@ Stock is limited!
   return `https://wa.me/91${normPhone(o.contact1)}?text=${encodeURIComponent(msg)}`;
 };
 
+// Plain "Hello Bro" link, used by the icon on every non-abandoned order
+const helloLink = (o: Order) =>
+  `https://wa.me/91${normPhone(o.contact1)}?text=${encodeURIComponent("Hello Bro")}`;
+
 const WaButton = ({ order }: { order: Order }) => (
   <a
     href={waLink(order)}
@@ -196,6 +200,21 @@ const WaButton = ({ order }: { order: Order }) => (
     className="inline-flex items-center gap-1 rounded-full bg-green-100 text-green-800 px-2 py-1 text-xs font-semibold hover:bg-green-200"
   >
     <MessageCircle className="h-3 w-3" /> WhatsApp
+  </a>
+);
+
+// Icon-only button. Opens WhatsApp with "Hello Bro".
+const HelloButton = ({ order }: { order: Order }) => (
+  <a
+    href={helloLink(order)}
+    target="_blank"
+    rel="noreferrer"
+    onClick={(e) => e.stopPropagation()}
+    title="Send “Hello Bro” on WhatsApp"
+    aria-label="Send Hello Bro on WhatsApp"
+    className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-green-500 text-white hover:bg-green-600 shrink-0"
+  >
+    <MessageCircle className="h-4 w-4" />
   </a>
 );
 
@@ -446,9 +465,10 @@ function OrderList({
                 )}
               </div>
             </button>
-            {needsFollowUp(o) && (
-              <div className="pr-3 pt-3">
-                <WaButton order={o} />
+            {(needsFollowUp(o) || !isAbandoned(o)) && (
+              <div className="pr-3 pt-3 flex flex-col items-end gap-2">
+                {!isAbandoned(o) && <HelloButton order={o} />}
+                {needsFollowUp(o) && <WaButton order={o} />}
               </div>
             )}
           </div>
@@ -554,6 +574,7 @@ function OrderList({
                 </td>
                 <td className="px-4 py-3 text-right">
                   <div className="flex items-center justify-end gap-2">
+                    {!isAbandoned(o) && <HelloButton order={o} />}
                     {needsFollowUp(o) && <WaButton order={o} />}
                     <button
                       onClick={(e) => del(e, o._id)}
@@ -860,9 +881,10 @@ SHOE CLEANER : ${order.shoeCleanerAddon ? "YES" : "NO"}${order.customAddons?.len
               </span>
             )}
           </div>
-          {needsFollowUp(order) && (
-            <div className="pt-2">
-              <WaButton order={order} />
+          {(!isAbandoned(order) || needsFollowUp(order)) && (
+            <div className="pt-2 flex items-center gap-2 flex-wrap">
+              {!isAbandoned(order) && <HelloButton order={order} />}
+              {needsFollowUp(order) && <WaButton order={order} />}
             </div>
           )}
         </div>

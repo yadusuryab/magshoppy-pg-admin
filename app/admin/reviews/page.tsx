@@ -17,6 +17,8 @@ import {
   BadgeCheck,
   Plus,
   Upload,
+  Images,
+  Loader2,
 } from "lucide-react";
 import { client as sanityClient } from "@/lib/sanity";
 import { Button } from "@/components/ui/button";
@@ -54,6 +56,21 @@ interface NewReviewForm {
   reviewImages: File[];
 }
 
+// Shared defaults applied to every review created in a bulk upload
+interface BulkDefaults {
+  customerName: string;
+  rating: number;
+  reviewText: string;
+  shoeId: string;
+  isVerifiedPurchase: boolean;
+}
+
+interface BulkItem {
+  id: string;
+  file: File;
+  preview: string;
+}
+
 const initialFormState: NewReviewForm = {
   customerName: "Anonymous",
   rating: 5,
@@ -62,6 +79,14 @@ const initialFormState: NewReviewForm = {
   isVerifiedPurchase: false,
   isApproved: true,
   reviewImages: [],
+};
+
+const initialBulkDefaults: BulkDefaults = {
+  customerName: "Anonymous",
+  rating: 5,
+  reviewText: "",
+  shoeId: "",
+  isVerifiedPurchase: false,
 };
 
 export default function ReviewsPage() {
@@ -80,6 +105,13 @@ export default function ReviewsPage() {
   const [imagePreviews, setImagePreviews] = useState<string[]>([]);
   const [debugInfo, setDebugInfo] = useState<string>("");
   const [uploadProgress, setUploadProgress] = useState<string>("");
+
+  // Bulk add
+  const [showBulkModal, setShowBulkModal] = useState(false);
+  const [bulkItems, setBulkItems] = useState<BulkItem[]>([]);
+  const [bulkDefaults, setBulkDefaults] =
+    useState<BulkDefaults>(initialBulkDefaults);
+  const [bulkSubmitting, setBulkSubmitting] = useState(false);
 
   useEffect(() => {
     const check = () => setMobileView(window.innerWidth < 768);
@@ -302,6 +334,109 @@ export default function ReviewsPage() {
     }
   };
 
+  /* ----- bulk add ----- */
+
+  const revokeAll = (items: BulkItem[]) =>
+    items.forEach((it) => URL.revokeObjectURL(it.preview));
+
+  const closeBulkModal = () => {
+    if (bulkSubmitting) return;
+    revokeAll(bulkItems);
+    setBulkItems([]);
+    setBulkDefaults(initialBulkDefaults);
+    setShowBulkModal(false);
+  };
+
+  const handleBulkFiles = (files: FileList) => {
+    const added: BulkItem[] = Array.from(files).map((file, i) => ({
+      id: `${Date.now()}-${i}-${file.name}`,
+      file,
+      preview: URL.createObjectURL(file),
+    }));
+    setBulkItems((prev) => [...prev, ...added]);
+  };
+
+  const removeBulkItem = (id: string) =>
+    setBulkItems((prev) => {
+      const target = prev.find((it) => it.id === id);
+      if (target) URL.revokeObjectURL(target.preview);
+      return prev.filter((it) => it.id !== id);
+    });
+
+  const clearBulkItems = () => {
+    revokeAll(bulkItems);
+    setBulkItems([]);
+  };
+
+  const handleBulkSubmit = async () => {
+    if (bulkItems.length === 0) {
+      alert("Please select at least one image");
+      return;
+    }
+
+    setBulkSubmitting(true);
+    setUploadProgress("");
+
+    try {
+      // Upload each image, then create one review per image in one transaction
+      const docs: any[] = [];
+      const baseTime = Date.now();
+
+      for (let i = 0; i < bulkItems.length; i++) {
+        setUploadProgress(`Uploading image ${i + 1} of ${bulkItems.length}...`);
+        const asset = await sanityClient.assets.upload(
+          "image",
+          bulkItems[i].file,
+        );
+
+        const doc: any = {
+          _type: "review",
+          customerName: bulkDefaults.customerName || "Anonymous",
+          rating: bulkDefaults.rating || 5,
+          reviewText: bulkDefaults.reviewText || "",
+          isVerifiedPurchase: bulkDefaults.isVerifiedPurchase,
+          isApproved: true,
+          // Stagger by 1s so the order matches the selection order
+          createdAt: new Date(baseTime - i * 1000).toISOString(),
+          reviewImages: [
+            {
+              _type: "image",
+              _key: `img-${baseTime}-${i}`,
+              asset: { _type: "reference", _ref: asset._id },
+            },
+          ],
+        };
+        if (bulkDefaults.shoeId) {
+          doc.shoe = { _type: "reference", _ref: bulkDefaults.shoeId };
+        }
+        docs.push(doc);
+      }
+
+      setUploadProgress(`Creating ${docs.length} reviews...`);
+      const tx = sanityClient.transaction();
+      docs.forEach((d) => tx.create(d));
+      await tx.commit();
+
+      const count = docs.length;
+      revokeAll(bulkItems);
+      setBulkItems([]);
+      setBulkDefaults(initialBulkDefaults);
+      setShowBulkModal(false);
+      setUploadProgress("");
+      setCurrentPage(1);
+
+      await fetchReviews();
+      alert(`${count} reviews added successfully!`);
+    } catch (error: any) {
+      console.error("Error bulk adding reviews:", error);
+      setDebugInfo(`Error bulk adding reviews: ${error.message}`);
+      alert("Failed to add reviews. Please try again.");
+    } finally {
+      setBulkSubmitting(false);
+      setUploadProgress("");
+    }
+  };
+
   const goToPage = (page: number) => {
     if (page >= 1 && page <= totalPages) {
       setCurrentPage(page);
@@ -329,8 +464,8 @@ export default function ReviewsPage() {
       <div>
         <div className="bg-white rounded-t-3xl p-4 md:p-4">
           <div className="flex flex-col gap-3">
-            <div className="flex items-center   gap-2">
-              <div className="relative w-full">
+            <div className="flex items-center flex-wrap gap-2">
+              <div className="relative flex-1 min-w-[180px]">
                 <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4 md:h-5 md:w-5" />
                 <input
                   type="text"
@@ -343,6 +478,16 @@ export default function ReviewsPage() {
                   className="w-full pl-9 pr-4 py-2 text-sm md:text-base bg-muted rounded-2xl focus:ring-2 text-muted-foreground font-semibold focus:border-transparent"
                 />
               </div>
+              <Button
+                onClick={() => {
+                  setShowBulkModal(true);
+                }}
+                variant="outline"
+                className="rounded-full"
+              >
+                <Images className="h-4 w-4 mr-2" />
+                Bulk Add
+              </Button>
               <Button
                 onClick={() => {
                   setShowAddModal(true);
@@ -388,6 +533,242 @@ export default function ReviewsPage() {
             </div>
           </div>
         </div>
+
+        {/* Bulk Add Modal - one review per image */}
+        {showBulkModal && (
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+              <div className="sticky top-0 z-10 bg-white border-b border-gray-200 p-4 flex items-center justify-between rounded-t-2xl">
+                <div>
+                  <h2 className="text-xl font-bold text-gray-900">
+                    Bulk Add Reviews
+                  </h2>
+                  <p className="text-xs text-gray-500">
+                    Each image becomes its own review
+                  </p>
+                </div>
+                <button
+                  onClick={closeBulkModal}
+                  disabled={bulkSubmitting}
+                  className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-gray-100 disabled:opacity-50"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-6">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Review Images * (Required)
+                  </label>
+                  <label className="flex flex-col items-center justify-center w-full h-40 border-2 border-dashed border-gray-300 rounded-lg cursor-pointer hover:bg-gray-50">
+                    <div className="flex flex-col items-center justify-center pt-5 pb-6">
+                      <Upload className="h-10 w-10 text-gray-400 mb-2" />
+                      <p className="text-sm text-gray-500">
+                        Click to select many images
+                      </p>
+                      <p className="text-xs text-gray-400 mt-1">
+                        Select as many as you want at once
+                      </p>
+                    </div>
+                    <input
+                      type="file"
+                      className="hidden"
+                      accept="image/*"
+                      multiple
+                      disabled={bulkSubmitting}
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files.length > 0) {
+                          handleBulkFiles(e.target.files);
+                        }
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+
+                  {bulkItems.length > 0 && (
+                    <>
+                      <div className="flex items-center justify-between mt-4 mb-2">
+                        <span className="text-sm font-semibold text-gray-700">
+                          {bulkItems.length} image
+                          {bulkItems.length === 1 ? "" : "s"} selected
+                        </span>
+                        <button
+                          onClick={clearBulkItems}
+                          disabled={bulkSubmitting}
+                          className="text-xs text-red-600 underline disabled:opacity-50"
+                        >
+                          Remove all
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                        {bulkItems.map((it, index) => (
+                          <div
+                            key={it.id}
+                            className="relative aspect-square rounded-lg overflow-hidden bg-gray-100"
+                          >
+                            <Image
+                              src={it.preview}
+                              alt={`Preview ${index + 1}`}
+                              fill
+                              sizes="100px"
+                              className="object-cover"
+                            />
+                            <button
+                              onClick={() => removeBulkItem(it.id)}
+                              disabled={bulkSubmitting}
+                              className="absolute top-1 right-1 w-6 h-6 bg-red-500 text-white rounded-full flex items-center justify-center hover:bg-red-600 disabled:opacity-50"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <details className="group">
+                  <summary className="flex items-center justify-between cursor-pointer text-sm font-medium text-gray-700 hover:text-gray-900">
+                    <span>Optional Details (applied to all)</span>
+                    <span className="text-gray-400 group-open:rotate-180 transition-transform">
+                      ▼
+                    </span>
+                  </summary>
+
+                  <div className="mt-4 space-y-4">
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                        Customer Name (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={bulkDefaults.customerName}
+                        onChange={(e) =>
+                          setBulkDefaults({
+                            ...bulkDefaults,
+                            customerName: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        placeholder="Anonymous"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                        Product (Optional)
+                      </label>
+                      <select
+                        value={bulkDefaults.shoeId}
+                        onChange={(e) =>
+                          setBulkDefaults({
+                            ...bulkDefaults,
+                            shoeId: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      >
+                        <option value="">No product</option>
+                        {shoes.map((shoe) => (
+                          <option key={shoe._id} value={shoe._id}>
+                            {shoe.productName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                        Rating (Optional)
+                      </label>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() =>
+                              setBulkDefaults({ ...bulkDefaults, rating: star })
+                            }
+                            className="focus:outline-none"
+                          >
+                            <Star
+                              className={`h-8 w-8 ${
+                                star <= bulkDefaults.rating
+                                  ? "fill-yellow-400 text-yellow-400"
+                                  : "text-gray-300"
+                              }`}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                        Review Text (Optional)
+                      </label>
+                      <textarea
+                        value={bulkDefaults.reviewText}
+                        onChange={(e) =>
+                          setBulkDefaults({
+                            ...bulkDefaults,
+                            reviewText: e.target.value,
+                          })
+                        }
+                        rows={3}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        placeholder="Same text for every review"
+                      />
+                    </div>
+
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={bulkDefaults.isVerifiedPurchase}
+                        onChange={(e) =>
+                          setBulkDefaults({
+                            ...bulkDefaults,
+                            isVerifiedPurchase: e.target.checked,
+                          })
+                        }
+                        className="h-4 w-4 text-blue-600 rounded"
+                      />
+                      <span className="text-sm text-gray-700">
+                        Verified Purchase
+                      </span>
+                    </label>
+                  </div>
+                </details>
+              </div>
+
+              <div className="sticky bottom-0 bg-white border-t border-gray-200 p-4 flex items-center justify-end gap-3 rounded-b-2xl">
+                <Button
+                  onClick={closeBulkModal}
+                  variant="outline"
+                  disabled={bulkSubmitting}
+                  className="text-gray-700"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  onClick={handleBulkSubmit}
+                  disabled={bulkSubmitting || bulkItems.length === 0}
+                  className="bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 gap-2"
+                >
+                  {bulkSubmitting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Uploading...
+                    </>
+                  ) : (
+                    `Add ${bulkItems.length || ""} Review${bulkItems.length === 1 ? "" : "s"}`
+                  )}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Simplified Add Review Modal - Only Image Required */}
         {showAddModal && (
@@ -602,7 +983,7 @@ export default function ReviewsPage() {
 
         {/* Upload Progress */}
         {uploadProgress && (
-          <div className="fixed bottom-4 right-4 bg-white shadow-lg rounded-lg px-4 py-2 text-sm text-gray-700">
+          <div className="fixed bottom-4 right-4 z-[60] bg-white shadow-lg rounded-lg px-4 py-2 text-sm text-gray-700">
             {uploadProgress}
           </div>
         )}
